@@ -1,5 +1,5 @@
 //
-// Created by Ascarre on 12-04-2026.
+// Created by Ascarre on 03-12-2026.
 //
 
 #pragma once
@@ -24,20 +24,23 @@ struct UObject {
     }
 
     static std::string getName(uintptr_t object) {
+        if (!IsCanonicalUserAddress(object)) return "None";
         return GetNameFromFName(getNameIndex(object));
     }
 
     static std::string getClassName(uintptr_t object) {
-        return getName(getClassPrivate(object));
+        uintptr_t cls = getClassPrivate(object);
+        if (!IsCanonicalUserAddress(cls)) return "None";
+        return getName(cls);
     }
 
     static bool isValid(uintptr_t object) {
-        return (object > 0 && getNameIndex(object) > 0 && getClassPrivate(object) > 0);
+        return IsCanonicalUserAddress(object) && IsCanonicalUserAddress(getClassPrivate(object));
     }
 
     static uintptr_t getPackageObject(uintptr_t object) {
         uintptr_t package = 0;
-        for (uintptr_t outer = getOuterPrivate(object); outer; outer = getOuterPrivate(outer)) {
+        for (uintptr_t outer = getOuterPrivate(object); IsCanonicalUserAddress(outer); outer = getOuterPrivate(outer)) {
             package = outer;
         }
         return package;
@@ -47,7 +50,7 @@ struct UObject {
         if (!isValid(object))
             return "Invalid";
         std::string temp;
-        for (auto outer = getOuterPrivate(object); outer; outer = getOuterPrivate(outer)) {
+        for (auto outer = getOuterPrivate(object); IsCanonicalUserAddress(outer); outer = getOuterPrivate(outer)) {
             temp = getName(outer) + "." + temp;
         }
         uintptr_t objectClass = getClassPrivate(object);
@@ -55,26 +58,9 @@ struct UObject {
         return name;
     }
 
-    static uintptr_t FindObject(const std::string& name) {
-        int32_t count = GetObjectCount();
-
-        for (int32_t i = 0; i < count; i++) {
-            uintptr_t obj = GetUObjectFromID(i);
-
-            if (UObject::isValid(obj)) {
-                std::string fullName = getFullName(obj);
-                if (fullName == name) {
-                    return obj;
-                }
-            }
-        }
-
-        return 0;
-    }
-
     static bool IsA(uintptr_t object, uintptr_t cmpClass) {
         uintptr_t klass = getClassPrivate(object);
-        while (klass) {
+        while (IsCanonicalUserAddress(klass)) {
             if (klass == cmpClass)
                 return true;
             klass = Read<uintptr_t>(klass + Offsets::UStructToSuperStruct);
@@ -91,11 +77,18 @@ struct UField {
 
 struct FField {
     static std::string getName(uintptr_t fField) {
+        if (!IsCanonicalUserAddress(fField)) return "None";
         return GetNameFromFName(Read<uint32_t>(fField + Offsets::FFieldToName));
     }
 
+    static uintptr_t getClass(uintptr_t fField) {
+        return Read<uintptr_t>(fField + Offsets::FFieldToClass);
+    }
+
     static std::string getClassName(uintptr_t fField) {
-        return GetNameFromFName(Read<uint32_t>(Read<uintptr_t>(fField + Offsets::FFieldToClass)));
+        uintptr_t fClass = getClass(fField);
+        if (!IsCanonicalUserAddress(fClass)) return "None";
+        return GetNameFromFName(Read<uint32_t>(fClass + Offsets::FFieldClassToName));
     }
 
     static uintptr_t getNext(uintptr_t fField) {
@@ -116,37 +109,59 @@ struct UStruct {
         return Read<uintptr_t>(structz + Offsets::UStructToChildProperties);
     }
 
-    static std::string getClassName(uintptr_t clazz) {
-        return UObject::getName(clazz);
+    static int32_t getPropertiesSize(uintptr_t structz) {
+        return Read<int32_t>(structz + Offsets::UStructToSize);
     }
 
-    static std::string getClassPath(uintptr_t object) {
-        uintptr_t clazz = UObject::getClassPrivate(object);
-        std::string classname = UObject::getName(clazz);
+    static int32_t getMinAlignment(uintptr_t structz) {
+        return Read<int32_t>(structz + Offsets::UStructToMinAlignment);
+    }
 
-        uintptr_t superclass = getSuperClass(clazz);
-        while (superclass) {
-            classname += ".";
-            classname += UObject::getName(superclass);
-
-            superclass = getSuperClass(superclass);
+    static bool isChildOf(uintptr_t structz, uintptr_t targetSuper) {
+        uintptr_t cur = structz;
+        while (IsCanonicalUserAddress(cur)) {
+            if (cur == targetSuper) return true;
+            cur = getSuperClass(cur);
         }
-
-        return classname;
+        return false;
     }
 
     static std::string getStructClassPath(uintptr_t clazz) {
         std::string classname = UObject::getName(clazz);
 
         uintptr_t superclass = getSuperClass(clazz);
-        while (superclass) {
+        while (IsCanonicalUserAddress(superclass)) {
             classname += ".";
             classname += UObject::getName(superclass);
-
             superclass = getSuperClass(superclass);
         }
 
         return classname;
+    }
+};
+
+struct UEnum {
+    static std::vector<std::pair<std::string, int64_t>> getNames(uintptr_t enumObj) {
+        std::vector<std::pair<std::string, int64_t>> result;
+        if (!IsCanonicalUserAddress(enumObj)) return result;
+
+        uintptr_t data = Read<uintptr_t>(enumObj + Offsets::UEnumToNames);
+        int32_t count = Read<int32_t>(enumObj + Offsets::UEnumToNames + Offsets::PointerSize);
+        if (!IsCanonicalUserAddress(data) || count <= 0 || count > 4096) return result;
+
+        std::vector<uint8_t> buf(static_cast<size_t>(count) * Offsets::UEnumEntrySize);
+        if (!ReadBytes(data, buf.data(), buf.size())) return result;
+
+        result.reserve(static_cast<size_t>(count));
+        for (int32_t i = 0; i < count; ++i) {
+            size_t base = static_cast<size_t>(i) * Offsets::UEnumEntrySize;
+            uint32_t nameIdx = 0;
+            int64_t val = 0;
+            std::memcpy(&nameIdx, buf.data() + base, sizeof(uint32_t));
+            std::memcpy(&val, buf.data() + base + (Offsets::UEnumEntrySize - sizeof(int64_t)), sizeof(int64_t));
+            result.emplace_back(GetNameFromFName(nameIdx), val);
+        }
+        return result;
     }
 };
 
@@ -175,10 +190,6 @@ struct UProperty {
 };
 
 struct UBoolProperty {
-    static uint8_t getFieldSize(uintptr_t prop) {
-        return Read<uint8_t>(prop + Offsets::UBoolPropertyToFieldSize);
-    }
-
     static uint8_t getByteOffset(uintptr_t prop) {
         return Read<uint8_t>(prop + Offsets::UBoolPropertyToByteOffset);
     }
@@ -235,5 +246,21 @@ struct USetProperty {
 struct UStructProperty {
     static uintptr_t getStruct(uintptr_t prop) {
         return Read<uintptr_t>(prop + Offsets::UStructPropertyToStruct);
+    }
+};
+
+struct UEnumProperty {
+    static uintptr_t getUnderlyingProp(uintptr_t prop) {
+        return Read<uintptr_t>(prop + Offsets::UEnumPropertyToUnderlyingProp);
+    }
+
+    static uintptr_t getEnum(uintptr_t prop) {
+        return Read<uintptr_t>(prop + Offsets::UEnumPropertyToEnum);
+    }
+};
+
+struct UByteProperty {
+    static uintptr_t getEnum(uintptr_t prop) {
+        return Read<uintptr_t>(prop + Offsets::UBytePropertyToEnum);
     }
 };

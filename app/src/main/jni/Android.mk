@@ -12,6 +12,6 @@ LOCAL_CFLAGS += -Os -ffunction-sections -fdata-sections -fvisibility=hidden -fvi
 LOCAL_CPPFLAGS += -Os -ffunction-sections -fdata-sections -fvisibility=hidden -fvisibility-inlines-hidden
 LOCAL_LDFLAGS += -Wl,--gc-sections
 
-LOCAL_LDLIBS += -llog
+LOCAL_LDLIBS += -landroid
 
 include $(BUILD_SHARED_LIBRARY)
