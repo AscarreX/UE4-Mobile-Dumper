@@ -1,21 +1,36 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Isolate and obfuscate all non-entrypoint classes (including bundled kotlin.* runtime)
+-repackageclasses 'com.bizzra.dumper.core'
+-allowaccessmodification
+-overloadaggressively
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Strip Kotlin runtime null-check intrinsics cleanly
+-processkotlinnullchecks remove
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve AndroidManifest components
+-keep class com.bizzra.dumper.MainActivity {
+    public <init>();
+    protected void onCreate(android.os.Bundle);
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Preserve Smali hook entry point and its JNI native call
+-keep class com.bizzra.dumper.DumperCore {
+    public static final com.bizzra.dumper.DumperCore INSTANCE;
+    public static void Start(android.content.Context);
+    native <methods>;
+}
+
+# Preserve FloatingService (launched via JNI FindClass + startService) and its JNI natives
+-keep class com.bizzra.dumper.FloatingService {
+    public <init>();
+    native <methods>;
+}
+
+# Preserve MenuChanges JNI native callback
+-keep class com.bizzra.dumper.MenuChanges {
+    native <methods>;
+}
+
+# Protect all JNI native method signatures from stripping or renaming
+-keepclasseswithmembernames,includedescriptorclasses class com.bizzra.dumper.** {
+    native <methods>;
+}
